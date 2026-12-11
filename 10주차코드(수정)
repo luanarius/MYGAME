@@ -1,0 +1,429 @@
+// 미디어 및 게임 상태 변수
+let bgm, rocketImg, droneImg, shootSound, burstImg, clapSound;
+let gameOverSoundPlayed = false;
+let gameClearSoundPlayed = false;
+let step = 0; 
+let isPaused = false; 
+let score = 0; 
+let level = 1; 
+
+// 물리엔진 및 환경 변수
+let maxUnderwaterSec = 5, underwaterTimer = 0;
+let fps = 60, hitRadius = 25, hitShake = 30, seaLevel = 320; 
+let waveOffset = 0; 
+let gravity = 0.25, friction = 0.85;
+
+//-------------------------------------------------
+// 전투기 
+let plane = { 
+  x: 100, y: 150, 
+  lives: 5, vx: 0, vy: 0, shakeTime: 0 
+};
+//-------------------------------------------------
+
+//-------------------------------------------------
+// 드론 객체 방어막
+let drone = { 
+  x: 800, y: 150, 
+  alive: true, shield: [] 
+};
+//-------------------------------------------------
+
+//-------------------------------------------------
+let obstacles = []; 
+let missiles = [];
+let explosions = [];
+let numObs = 5; 
+//-------------------------------------------------
+
+
+// ------------------------------------------------
+
+
+// 게임 음악
+async function setup() {
+  createCanvas(700, 400); 
+
+  rocketImg = await loadImage('data/rocket0.png');
+  droneImg = await loadImage('data/enemy.png'); 
+  burstImg = await loadImage('data/burst.png'); 
+
+  bgm = new Audio('data/사운드_이미지_latin.mp3');
+  bgm.loop = true; bgm.volume = 0.5; 
+  shootSound = new Audio('data/사운드_이미지_burst.mp3');
+  shootSound.volume = 0.6; 
+  clapSound = new Audio('data/사운드_이미지_claps.mp3');
+  clapSound.volume = 0.8;
+
+  resetGameVariables();
+}
+
+// 단계별 게임 루프
+function draw() {
+  if (step === 0) drawStartScreen(); 
+  else if (step === 1) playGame(); 
+  else if (step === 2) drawGameOverScreen(); 
+  else if (step === 3) drawGameClearScreen(); 
+}
+
+// 화면 UI 렌더링
+function drawStartScreen() {
+  background(20, 30, 60); 
+  fill(255); 
+  textAlign(CENTER, CENTER);
+  textSize(45); 
+  text(" ACE COMBAT ", width / 2, height / 2 - 30);
+  textSize(20); 
+  fill(255, 255, 0); 
+  text("화면을 마우스로 클릭하여 게임 시작", width / 2, height / 2 + 30); 
+}
+
+// 게임 오버 화면
+function drawGameOverScreen() {
+  background(0); 
+  fill(255, 0, 0); 
+  textSize(50); 
+  textAlign(CENTER, CENTER);
+  text("YOU DIED", width/2, height/2);
+  fill(255); 
+  textSize(20); 
+  text("마우스를 클릭하여 재시작", width/2, height/2 + 30);
+}
+
+// 게임 클리어 화면
+function drawGameClearScreen() {
+  background(0, 50, 100); fill(255, 215, 0); textSize(50); textAlign(CENTER, CENTER);
+  text(" Congratulations! ", width/2, height/2 - 20);
+  fill(255); textSize(20); 
+  text("모든 단계를 클리어했습니다!", width/2, height/2 + 30);
+  text("마우스를 클릭하여 처음부터 다시 시작", width/2, height/2 + 60);
+}
+
+// 메인 게임 루프
+function playGame() {
+  if (plane.lives <= 0) {
+    step = 2; 
+    if (!gameOverSoundPlayed) { bgm.pause(); gameOverSoundPlayed = true; }
+    return; 
+  }
+  if (level > 5) {
+    step = 3; 
+    if (!gameClearSoundPlayed) { bgm.pause(); if (clapSound) { clapSound.currentTime = 0; clapSound.play(); } gameClearSoundPlayed = true; }
+    return;
+  }
+
+  score += 1;
+  level = 1 + floor(score / 500); 
+
+  drawSkyAndSea(); 
+  drawPlane(); 
+  drawMissiles(); 
+  drawDrone(); 
+  drawObstacles(); 
+  checkCollision(); 
+  checkUnderwater(); 
+  drawExplosions(); 
+  drawUI(); 
+}
+
+// 배경(파도) 생성
+function drawSkyAndSea() {
+  if (plane.y > seaLevel) 
+    background(255, 180, 180); 
+  else background(135, 206, 235);    
+  if (plane.y > seaLevel) 
+    fill(255, 130, 130); 
+  else fill(0, 105, 148);             
+  beginShape(); 
+  vertex(0, height);                
+  for (let x = 0; x <= width; x += 10) {  
+    let waveY = seaLevel + sin(x * 0.1 + waveOffset) * 10; vertex(x, waveY);  
+  }
+  vertex(width, height); endShape(CLOSE); waveOffset += 0.05; 
+}
+
+// 전투기 조작 및 렌더링
+function drawPlane() {
+  if (keyIsDown(LEFT_ARROW)) 
+    plane.vx -= 1.5;   
+  if (keyIsDown(RIGHT_ARROW)) 
+    plane.vx += 1.5; 
+  if (keyIsDown(UP_ARROW)) 
+    plane.vy -= 1.5;    
+  if (keyIsDown(DOWN_ARROW)) 
+    plane.vy += 1.5;  
+
+  plane.vy += gravity; 
+  plane.vx *= friction; 
+  plane.vy *= friction; 
+  plane.x += plane.vx; 
+  plane.y += plane.vy;
+  plane.x = constrain(plane.x, 30, width - 30);
+  plane.y = constrain(plane.y, 20, height - 20);
+
+  // 기체 흔들림
+  let isHit = false; 
+  if (plane.shakeTime > 0) { 
+    plane.x += random(-5, 5); plane.y += random(-5, 5); 
+    plane.shakeTime--; isHit = true; 
+  }
+
+  noStroke();
+  if (!isHit) {
+    fill(255, random(100, 200), 0); 
+    let flameSize = keyIsDown(RIGHT_ARROW) ? random(20, 35) : random(10, 15);
+    triangle(plane.x, plane.y + 5, plane.x, plane.y + 15, plane.x - flameSize, plane.y + 10);
+  }
+
+  // 비행기생김새
+  fill(isHit ? color(200, 0, 0) : color(100)); 
+  triangle(plane.x + 15, plane.y + 10, plane.x + 35, plane.y - 15, plane.x + 45, plane.y + 10); 
+  triangle(plane.x + 15, plane.y + 10, plane.x + 30, plane.y + 25, plane.x + 40, plane.y + 10);  
+  fill(isHit ? color(180, 0, 0) : color(80));
+  triangle(plane.x + 5, plane.y + 10, plane.x + 15, plane.y - 5, plane.x + 20, plane.y + 10); 
+  fill(isHit ? color(255, 50, 50) : color(200));
+  ellipse(plane.x + 25, plane.y + 10, 60, 18); 
+  fill(isHit ? color(255, 100, 100) : color(135, 206, 250)); 
+  ellipse(plane.x + 35, plane.y + 5, 20, 8); 
+  fill(isHit ? color(150, 0, 0) : color(50));
+  ellipse(plane.x + 53, plane.y + 10, 8, 12); 
+}
+
+// 미사일 이동 및 충돌 검사
+function drawMissiles() {
+  strokeWeight(2);
+  for (let i = missiles.length - 1; i >= 0; i--) {
+    let m = missiles[i];
+    m.x += 15; 
+    stroke(255, 50, 0); fill(255, 255, 0); ellipse(m.x, m.y, 20, 6); 
+    
+    let hitSomething = false; 
+//------------------------------------------------
+    // 보스 방어막 파괴 처리
+    if (drone.alive && drone.shield.length > 0) {
+      for (let r = 0; r < 3; r++) { // r은 세로줄
+        for (let c = 0; c < 2; c++) {  // c는 가로줄
+          if (drone.shield[r][c] === 1) { 
+            let sx = drone.x - 45 + c * 20; 
+            let sy = drone.y - 25 + r * 20;
+            if (checkTargetHit(m.x, m.y, sx, sy, 15)) {
+              drone.shield[r][c] = 0; 
+              hitSomething = true;
+              explosions.push({ x: sx, y: sy, timer: 24 }); 
+              break;
+            }
+          }
+        }
+        if (hitSomething) break;
+      }
+    }
+//------------------------------------------------
+    let isShieldActive = false;
+    if (drone.alive && drone.shield.length > 0) {
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 2; c++) {
+          if (drone.shield[r][c] === 1) {
+            isShieldActive = true; 
+          }
+        }
+      }
+    }
+
+    if (!hitSomething && drone.alive && !isShieldActive && checkTargetHit(m.x, m.y, drone.x, drone.y, 25)) {
+      drone.alive = false; 
+      hitSomething = true;
+      explosions.push({ x: drone.x, y: drone.y, timer: 24 });
+    }
+    
+    if (!hitSomething) {
+      for (let j = 0; j < obstacles.length; j++) {
+        let obs = obstacles[j];
+        if (checkTargetHit(m.x, m.y, obs.x, obs.y, 25)) {
+          explosions.push({ x: obs.x, y: obs.y, timer: 24 });
+          obs.x = random(width, width + 200); 
+          obs.y = random(0, seaLevel - 30); 
+          hitSomething = true; break; 
+        }
+      }
+    }
+//------------------------------------------------
+    if (hitSomething || m.x > width) {
+      missiles.splice(i, 1);
+    }
+  }
+}
+//------------------------------------------------
+
+// 적 드론 렌더링 및 추적
+function drawDrone() { 
+  if (drone.alive) {
+    let trackingSpeed = 1 + (level * 0.8); 
+    if (drone.x < plane.x) 
+      drone.x += trackingSpeed;
+    if (drone.x > plane.x) 
+      drone.x -= trackingSpeed;
+    if (drone.y < plane.y) 
+      drone.y += trackingSpeed;
+    if (drone.y > plane.y) 
+      drone.y -= trackingSpeed;
+    drone.x += random(-4, 4); 
+    drone.y += random(-4, 4);
+    
+    image(droneImg, drone.x - 25, drone.y - 20, 50, 40);
+
+    // 방어막 
+    if (drone.shield.length > 0) {
+      fill(0, 255, 255, 200); 
+      noStroke();
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 2; c++) {
+          if (drone.shield[r][c] === 1) {
+            rect(drone.x - 45 + c * 20, drone.y - 25 + r * 20, 18, 18, 3);
+          }
+        }
+      }
+    }
+  } else {
+    if (frameCount % 300 === 0) spawnDrone();
+  }
+}
+
+// 드론 재스폰 
+function spawnDrone() {
+  drone.alive = true; drone.x = width + 50; drone.y = random(50, seaLevel - 50);
+  drone.shield = [];
+  
+  for (let r = 0; r < 3; r++) {
+    drone.shield[r] = []; 
+    for (let c = 0; c < 2; c++) {
+      drone.shield[r][c] = 1; 
+    }
+  }
+}
+
+// 장애물
+function drawObstacles() { 
+  for (let i = 0; i < obstacles.length; i++) { 
+    let obs = obstacles[i];
+    image(rocketImg, obs.x - 25, obs.y - 15, 50, 30);
+    obs.x -= (obs.speed + (level * 2.5)); 
+    if (obs.x < -50) { 
+      obs.x = random(width, width + 200); obs.y = random(0, seaLevel - 30); obs.speed = random(5, 10);    
+    }
+  }
+}
+
+// 폭발 이펙트 제거 타이머
+function drawExplosions() {
+  for (let i = explosions.length - 1; i >= 0; i--) {
+    let exp = explosions[i];
+    image(burstImg, exp.x - 30, exp.y - 30, 60, 60);
+    exp.timer--; 
+    if (exp.timer <= 0) explosions.splice(i, 1); 
+  }
+}
+
+// 플레이어 충돌 처리
+function checkCollision() { 
+  for (let i = 0; i < obstacles.length; i++) { 
+    let obs = obstacles[i];
+    if (checkTargetHit(plane.x + 25, plane.y + 10, obs.x, obs.y, hitRadius)) {      
+      plane.lives--; 
+      plane.shakeTime = hitShake;       
+      obs.x = random(width, width + 200); 
+      obs.y = random(0, seaLevel - 30); 
+    }
+  }
+  if (drone.alive && checkTargetHit(plane.x + 25, plane.y + 10, drone.x, drone.y, hitRadius + 5)) {
+    plane.lives--; 
+    plane.shakeTime = hitShake; 
+    drone.alive = false;    
+  }
+}
+
+// 잠수 타이머 처리
+function checkUnderwater() { 
+  if (plane.y > seaLevel) {          
+    underwaterTimer++; 
+    if (underwaterTimer >= maxUnderwaterSec * fps) { 
+      plane.lives--; 
+      plane.shakeTime = hitShake; 
+      underwaterTimer = 0; 
+    }
+    let timeLeft = maxUnderwaterSec - floor(underwaterTimer / fps); 
+    fill(255, 50, 50); 
+    textSize(30); 
+    textAlign(CENTER, TOP);            
+    text("빠져나오십시오!! " + timeLeft + " 초!", width/2, 20); 
+  } else { 
+    underwaterTimer = 0; 
+  }
+}
+
+function drawUI() { 
+  fill(255, 0, 0); noStroke(); textSize(20); textAlign(LEFT, TOP); text("목숨: " + plane.lives, 20, 20); 
+  fill(255, 255, 0); textAlign(CENTER, TOP); textSize(25); text("LEVEL " + level + " / 5", width / 2, 50); 
+  fill(255); textAlign(RIGHT, TOP); textSize(20); text("점수: " + score, width - 20, 20);
+}
+
+// 키보드 조작 처리
+function keyPressed() {
+  if (step === 1) { 
+    if (key === ' ' && plane.lives > 0) { 
+    //----------------------------------------------------
+      missiles.push({ x: plane.x + 55, y: plane.y + 10 });
+      if (shootSound) { shootSound.currentTime = 0; shootSound.play(); }
+    }
+    //----------------------------------------------------
+    // ESC 일시정지
+    if (keyCode === ESCAPE && plane.lives > 0) {
+        isPaused = !isPaused; 
+        if (isPaused) { noLoop(); bgm.pause(); } else { loop(); bgm.play(); }
+    }
+  }
+}
+
+function mousePressed() {
+  if (step === 0) { step = 1; 
+    bgm.play(); 
+    return; 
+  }
+  if (step === 2 || step === 3) { 
+    resetGameVariables(); 
+    step = 1; 
+    bgm.currentTime = 0; 
+    bgm.play(); 
+    loop(); 
+  }
+}
+
+// 게임 리셋 시 변수 초기화
+function resetGameVariables() {
+  plane = { x: 100, y: 150, lives: 5, vx: 0, vy: 0, shakeTime: 0 };
+  
+  obstacles = [];
+  for (let i = 0; i < numObs; i++) {
+    obstacles.push({
+      x: random(width, width + 500),
+      y: random(0, seaLevel - 30),
+      speed: random(4, 8)
+    });
+  }
+  
+  missiles = [];
+  explosions = [];
+  
+  score = 0; 
+  level = 1; 
+  underwaterTimer = 0; 
+  isPaused = false;
+  gameOverSoundPlayed = false; 
+  gameClearSoundPlayed = false;
+  if (clapSound) clapSound.pause();
+  
+  spawnDrone();
+}
+
+function checkTargetHit(objX, objY, targetX, targetY, rad) {
+  return dist(objX, objY, targetX, targetY) < rad;
+}
